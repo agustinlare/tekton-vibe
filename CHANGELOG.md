@@ -6,13 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
-- The Docker builder stage runs on the build host's platform, so multi-arch images compile the
-  frontend once natively instead of again under arm64 emulation.
-
 ## [0.1.1] - 2026-12-20
 
 ### Changed
+- The Docker builder stage runs on the build host's platform, so multi-arch images compile the
+  frontend once natively instead of again under arm64 emulation.
 - The release workflow now always pushes the Helm chart to `oci://ghcr.io/agustinlare/charts/tekton-vibe`
   (previously opt-in through `PUBLISH_HELM_OCI`), and still attaches the `.tgz` to the GitHub release.
 - A tag is refused unless it matches `Chart.yaml` (`version` and `appVersion`), `package.json` and a
