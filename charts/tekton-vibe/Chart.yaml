@@ -2,8 +2,8 @@ apiVersion: v2
 name: tekton-vibe
 description: Dark-first React UI for observing, debugging, cancelling, and re-running Tekton Pipelines
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.1.1
+appVersion: "0.1.1"
 kubeVersion: ">=1.26.0-0"
 keywords:
   - tekton

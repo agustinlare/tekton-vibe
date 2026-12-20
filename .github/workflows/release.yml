@@ -1,15 +1,24 @@
 name: Release & Validate
 
+# Pull request to main: lint and render the chart, lint and test the app, build the image.
+# Tag vX.Y.Z: the same checks, then publish
+#   - image  ghcr.io/<owner>/tekton-vibe:X.Y.Z (+ X.Y, X, latest), linux/amd64 + linux/arm64
+#   - chart  oci://ghcr.io/<owner>/charts/tekton-vibe --version X.Y.Z
+#   - a GitHub release with the CHANGELOG section for X.Y.Z and the chart .tgz attached
 on:
   pull_request:
     branches:
       - main
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CHART_NAME: tekton-vibe
@@ -17,14 +26,51 @@ env:
 
 jobs:
   validate:
-    name: Validate Helm Chart & Dockerfile
+    name: Validate App, Helm Chart & Dockerfile
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check tag matches Chart.yaml, package.json and CHANGELOG
+        id: version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          CHART_VERSION="$(awk '/^version:/ {gsub(/"/,"",$2); print $2}' "${CHART_PATH}/Chart.yaml")"
+          APP_VERSION="$(awk '/^appVersion:/ {gsub(/"/,"",$2); print $2}' "${CHART_PATH}/Chart.yaml")"
+          PKG_VERSION="$(jq -r .version package.json)"
+          if [ "$VERSION" != "$CHART_VERSION" ] || [ "$VERSION" != "$APP_VERSION" ] || [ "$VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Chart.yaml version=$CHART_VERSION appVersion=$APP_VERSION / package.json version=$PKG_VERSION"
+            exit 1
+          fi
+          if ! grep -qF "## [$VERSION]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Typecheck, lint and test
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run test:run
+
       - name: Setup Helm
         uses: azure/setup-helm@v4
+        with:
+          version: v4.1.0
 
       - name: Lint Helm chart (Kubernetes & OpenShift values)
         run: |
@@ -76,7 +122,7 @@ jobs:
         with:
           dockerfile: Dockerfile
 
-      - name: Build Docker image (PR validation)
+      - name: Set up Docker Buildx (PR validation)
         if: github.event_name == 'pull_request'
         uses: docker/setup-buildx-action@v3
 
@@ -115,15 +161,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The chart's image.tag defaults to appVersion (X.Y.Z, no "v"), which the semver tags provide.
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
-          flavor: |
-            latest=auto
           tags: |
-            type=ref,event=tag
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
@@ -136,78 +180,55 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
   helm-release:
-    name: Package Helm Chart & Publish Release
+    name: Publish Helm Chart & GitHub Release
     needs:
       - validate
       - docker-release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      packages: write
+      contents: write   # create the GitHub release
+      packages: write   # push the chart to GHCR
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Helm
         uses: azure/setup-helm@v4
+        with:
+          version: v4.1.0
 
-      - name: Package Helm chart
-        id: package
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          CHART_VERSION="${TAG#v}"
-          REPO_LOWER="${GITHUB_REPOSITORY,,}"
-
-          mkdir -p /tmp/chart-build /tmp/dist
-          cp -R "${CHART_PATH}" "/tmp/chart-build/${CHART_NAME}"
-
-          # Point packaged chart default image.repository to this repo's GHCR path without modifying git working tree.
-          sed -i "s|^  repository: .*|  repository: ghcr.io/${REPO_LOWER}|" \
-            "/tmp/chart-build/${CHART_NAME}/values.yaml"
-
-          helm package "/tmp/chart-build/${CHART_NAME}" \
-            --version "${CHART_VERSION}" \
-            --app-version "${TAG}" \
-            --destination /tmp/dist
-
-          PACKAGE_FILE="/tmp/dist/${CHART_NAME}-${CHART_VERSION}.tgz"
-          (cd /tmp/dist && sha256sum "${CHART_NAME}-${CHART_VERSION}.tgz" > "${CHART_NAME}-${CHART_VERSION}.tgz.sha256")
-
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-          echo "version=${CHART_VERSION}" >> "${GITHUB_OUTPUT}"
-          echo "package_file=${PACKAGE_FILE}" >> "${GITHUB_OUTPUT}"
-          echo "checksum_file=${PACKAGE_FILE}.sha256" >> "${GITHUB_OUTPUT}"
-
-      - name: Upload chart asset to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.package.outputs.tag }}
-          PACKAGE_FILE: ${{ steps.package.outputs.package_file }}
-          CHECKSUM_FILE: ${{ steps.package.outputs.checksum_file }}
-        run: |
-          set -euo pipefail
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${PACKAGE_FILE}" "${CHECKSUM_FILE}" --clobber
-          else
-            gh release create "${TAG}" "${PACKAGE_FILE}" "${CHECKSUM_FILE}" \
-              --title "${TAG}" \
-              --generate-notes
-          fi
-
-      # Optional OCI push: enable by setting repository variable PUBLISH_HELM_OCI=true
-      - name: Push Helm chart to GHCR OCI registry (optional)
-        if: ${{ vars.PUBLISH_HELM_OCI == 'true' }}
+      - name: Package and push chart to GHCR (OCI)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGE_FILE: ${{ steps.package.outputs.package_file }}
         run: |
           set -euo pipefail
-          OWNER_LOWER="${GITHUB_REPOSITORY_OWNER,,}"
+          helm package "${CHART_PATH}" -d dist
+          (cd dist && sha256sum "${CHART_NAME}-${VERSION}.tgz" > "${CHART_NAME}-${VERSION}.tgz.sha256")
           echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
-          helm push "${PACKAGE_FILE}" "oci://ghcr.io/${OWNER_LOWER}/charts"
+          helm push "dist/${CHART_NAME}-${VERSION}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Release notes: the "## [X.Y.Z]" section of CHANGELOG.md, up to the next "## [".
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 {found=1; next}
+            found && /^## \[/ {exit}
+            found {print}
+          ' CHANGELOG.md > release-notes.md
+          PRERELEASE=""
+          case "$GITHUB_REF_NAME" in *-*) PRERELEASE="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/${CHART_NAME}-${VERSION}.tgz" "dist/${CHART_NAME}-${VERSION}.tgz.sha256" \
+            --title "$GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag $PRERELEASE

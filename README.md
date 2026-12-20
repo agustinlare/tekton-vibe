@@ -81,19 +81,17 @@ docker build -t tekton-vibe:latest .
 
 The container listens on port `8080` as non-root user `10001:0` (OpenShift `restricted-v2` SCC compatible). When deployed in-cluster with a ServiceAccount token at `/var/run/secrets/kubernetes.io/serviceaccount/token`, Nginx automatically injects the bearer token for `/k8s/*` requests and reloads when projected tokens rotate.
 
-### Helm Installation (GitHub Release Asset)
+### Helm Installation
 
-Every `v*` Git tag triggers `.github/workflows/release.yml` to publish multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/agustinlare/tekton-vibe` and attach the packaged Helm chart (`tekton-vibe-<version>.tgz`) to the GitHub Release.
-
-Replace `<version>` (e.g. `1.0.0` for tag `v1.0.0`):
+The chart is published to GHCR as an OCI artifact at `oci://ghcr.io/agustinlare/charts/tekton-vibe`, and the image at `ghcr.io/agustinlare/tekton-vibe` (`linux/amd64`, `linux/arm64`). Each GitHub Release also attaches `tekton-vibe-<version>.tgz`. From a clone, use `./charts/tekton-vibe` instead of the OCI reference.
 
 #### Kubernetes
 
 ```bash
-VERSION=1.0.0
-CHART_URL="https://github.com/agustinlare/tekton-vibe/releases/download/v${VERSION}/tekton-vibe-${VERSION}.tgz"
+VERSION=0.1.1
+CHART=oci://ghcr.io/agustinlare/charts/tekton-vibe
 
-helm upgrade --install tekton-vibe "${CHART_URL}" \
+helm upgrade --install tekton-vibe "${CHART}" --version "${VERSION}" \
   -n tekton-pipelines --create-namespace \
   --set platform=kubernetes \
   --set ingress.enabled=true \
@@ -108,10 +106,10 @@ helm upgrade --install tekton-vibe "${CHART_URL}" \
 With `platform=auto` (default), the chart automatically detects `route.openshift.io/v1`, omits `runAsUser`/`runAsGroup`/`fsGroup` for `restricted-v2` SCC compatibility, and creates a TLS `edge` `Route`:
 
 ```bash
-VERSION=1.0.0
-CHART_URL="https://github.com/agustinlare/tekton-vibe/releases/download/v${VERSION}/tekton-vibe-${VERSION}.tgz"
+VERSION=0.1.1
+CHART=oci://ghcr.io/agustinlare/charts/tekton-vibe
 
-helm upgrade --install tekton-vibe "${CHART_URL}" \
+helm upgrade --install tekton-vibe "${CHART}" --version "${VERSION}" \
   -n tekton-pipelines --create-namespace \
   --set platform=openshift \
   --set openshift.route.enabled=true
@@ -129,12 +127,12 @@ To use a custom hostname or local chart overrides, pass `-f charts/tekton-vibe/v
 
 ```bash
 # Release namespace only
-helm upgrade --install tekton-vibe "${CHART_URL}" \
+helm upgrade --install tekton-vibe "${CHART}" --version "${VERSION}" \
   -n my-team --create-namespace \
   --set rbac.scope=namespace
 
 # Multiple specific namespaces
-helm upgrade --install tekton-vibe "${CHART_URL}" \
+helm upgrade --install tekton-vibe "${CHART}" --version "${VERSION}" \
   -n my-team --create-namespace \
   --set rbac.scope=namespace \
   --set 'rbac.namespaces={my-team,staging}'
@@ -146,13 +144,23 @@ For production exposure, front `tekton-vibe` with authentication via either:
 - **Sidecar (`oauth2-proxy` / OCP `oauth-proxy`):** pass `extraContainers`, `extraVolumes`, and `--set service.targetPort=proxy` (full example in [charts/tekton-vibe/README.md](charts/tekton-vibe/README.md#optional-authentication-oauth2-proxy)).
 - **Ingress auth annotations:** set `ingress.annotations` (e.g. NGINX `auth-url`/`auth-signin`).
 
-> Optional OCI publishing: set the repository variable `PUBLISH_HELM_OCI=true` to also push packaged charts to `oci://ghcr.io/agustinlare/charts`.
-
 Minimum RBAC required for full functionality (including Cancel & Rerun):
 
 - `tekton.dev` / `pipelineruns`: `get`, `list`, `watch`, `patch`, `create`
 - `tekton.dev` / `taskruns`, `pipelines`, `tasks`, `customruns`: `get`, `list`, `watch`
 - `""` (core) / `pods`, `pods/log`, `namespaces`: `get`, `list`, `watch`
+
+## Releasing (maintainers)
+
+One version number is used for the app, the image and the chart.
+
+1. Move *Unreleased* entries in `CHANGELOG.md` to a new `## [X.Y.Z] - YYYY-MM-DD` section.
+2. Set `version` and `appVersion` in `charts/tekton-vibe/Chart.yaml` to `X.Y.Z`, and run `npm version X.Y.Z --no-git-tag-version`.
+3. Merge to `main`, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+`.github/workflows/release.yml` refuses the tag if it does not match `Chart.yaml` and `package.json`, or if the CHANGELOG has no section for it. Otherwise it runs typecheck, lint, unit tests and the chart checks, then publishes `ghcr.io/agustinlare/tekton-vibe:X.Y.Z` (plus `X.Y`, `X` and `latest`, for amd64 and arm64, with SBOM and provenance), the chart at `oci://ghcr.io/agustinlare/charts/tekton-vibe`, and a GitHub Release with the chart `.tgz`. Tags with a suffix (`v1.0.0-rc.1`) become pre-releases.
+
+Packages published from this public repository inherit its visibility. If one shows up as private, change it in its *Package settings*, or `helm install` fails pulling the image.
 
 ## License
 
