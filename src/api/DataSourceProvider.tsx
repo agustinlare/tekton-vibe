@@ -17,7 +17,7 @@ interface DataSourceContextValue {
 const DataSourceContext = createContext<DataSourceContextValue | null>(null);
 
 // Non-sensitive UI preference only (never tokens).
-const STORAGE_KEY = 'tekton-ui.data-source';
+const STORAGE_KEY = 'tekton-vibe.data-source';
 
 function readInitialKind(): DataSourceKind {
   try {

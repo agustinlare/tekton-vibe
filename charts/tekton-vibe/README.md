@@ -1,6 +1,6 @@
 # tekton-vibe Helm Chart
 
-Helm chart for deploying **tektonVibe** on standard Kubernetes and OpenShift 4 (OCP4).
+Helm chart for deploying **tekton-vibe** on standard Kubernetes and OpenShift 4 (OCP4).
 
 ## Platform Compatibility (`platform`)
 

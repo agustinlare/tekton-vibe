@@ -1,4 +1,4 @@
-# tektonVibe
+# tekton-vibe
 
 A lightweight, dark-first React UI for observing, debugging, cancelling, and re-running Kubernetes Tekton Pipelines (`tekton.dev/v1`).
 

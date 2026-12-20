@@ -1,7 +1,7 @@
 {{- $isOpenShift := include "tekton-vibe.isOpenShift" . -}}
 {{- $routeEnabled := include "tekton-vibe.routeEnabled" . -}}
 {{- $rbacScope := include "tekton-vibe.rbacScope" . -}}
-tektonVibe has been deployed to namespace "{{ .Release.Namespace }}".
+tekton-vibe has been deployed to namespace "{{ .Release.Namespace }}".
 Platform mode: {{ if $isOpenShift }}OpenShift (UID/GID managed by SCC restricted-v2){{ else }}Kubernetes{{ end }}
 RBAC scope: {{ if eq $rbacScope "namespace" }}namespace-scoped ({{ join ", " (.Values.rbac.namespaces | default (list .Release.Namespace)) }}){{ else }}cluster-wide{{ end }}
 

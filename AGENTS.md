@@ -4,7 +4,7 @@ Instructions for AI coding agents working in this repository.
 
 ## Project Overview
 
-**tektonVibe (`tekton-vibe`)** is a dark-first React SPA for observing, debugging, cancelling, and re-running Kubernetes Tekton Pipelines (`tekton.dev/v1`). It runs in-cluster as a lightweight Nginx microservice in the `tekton-pipelines` namespace, proxying `/k8s/*` directly to `https://kubernetes.default.svc` with the mounted ServiceAccount token.
+**tekton-vibe** is a dark-first React SPA for observing, debugging, cancelling, and re-running Kubernetes Tekton Pipelines (`tekton.dev/v1`). It runs in-cluster as a lightweight Nginx microservice in the `tekton-pipelines` namespace, proxying `/k8s/*` directly to `https://kubernetes.default.svc` with the mounted ServiceAccount token.
 
 ## Tech Stack
 
@@ -45,7 +45,7 @@ Always run `npm run build` after code changes to verify both TypeScript (`tsc -b
 - `src/mocks/` — Deterministic time-driven Tekton simulator (`engine.ts`, `mockPipelineRuns.ts`, `logTemplates.ts`).
 - `nginx.conf` & `default.conf.template` — Production Nginx root config and server template.
 - `Dockerfile` — Multi-stage Kaniko-compatible build.
-- `kube/manifest.yaml` — ServiceAccount (`tekton-ui-sa`), ClusterRole/Binding (`tekton-ui-reader`), Deployment, Service, Ingress.
+- `kube/manifest.yaml` — ServiceAccount (`tekton-vibe-sa`), ClusterRole/Binding (`tekton-vibe-reader`), Deployment, Service, Ingress.
 
 ## Project Conventions & UI Decisions
 
@@ -68,8 +68,8 @@ Always run `npm run build` after code changes to verify both TypeScript (`tsc -b
 - **Probe log noise:** `nginx.conf` maps `kube-probe` User-Agent to `$loggable = 0` so liveness/readiness probes do not pollute pod stdout logs.
 - **Non-root Nginx (`UID 10001`):** `pid` and all `*_temp_path` directives live in `/tmp`. Do not put main-context directives (`worker_processes`, `events`, `http`) inside `default.conf.template`.
 - **Kaniko compatibility:** `Dockerfile` uses an inline `ENTRYPOINT ["/bin/sh", "-c"]` + `CMD` to run `envsubst` and `exec nginx -g 'daemon off;'` instead of an external script to avoid CRLF/exec format issues in Kaniko builds.
-- **RBAC (`kube/manifest.yaml`):** `tekton-ui-reader` requires `get, list, watch, patch, create` on `tekton.dev/pipelineruns`, and `get, list, watch` on `taskruns`, `pipelines`, `tasks`, `customruns`, `pods`, `pods/log`, `namespaces`.
-- **ServiceAccount & Helm Chart note:** `Dockerfile` injects `/var/run/secrets/kubernetes.io/serviceaccount/token` into `K8S_TOKEN` once at startup via `envsubst`. In the Helm chart, `tekton-ui-sa` must keep the `tekton-ui-reader` ClusterRole/Binding above and either use a non-expiring `kubernetes.io/service-account-token` Secret or handle projected token rotation (e.g. `njs` or periodic `nginx -s reload`), otherwise API calls will return `401` when the projected token expires.
+- **RBAC (`kube/manifest.yaml`):** `tekton-vibe-reader` requires `get, list, watch, patch, create` on `tekton.dev/pipelineruns`, and `get, list, watch` on `taskruns`, `pipelines`, `tasks`, `customruns`, `pods`, `pods/log`, `namespaces`.
+- **ServiceAccount & Helm Chart note:** `Dockerfile` injects `/var/run/secrets/kubernetes.io/serviceaccount/token` into `K8S_TOKEN` once at startup via `envsubst`. In the Helm chart, `tekton-vibe-sa` must keep the `tekton-vibe-reader` ClusterRole/Binding above and either use a non-expiring `kubernetes.io/service-account-token` Secret or handle projected token rotation (e.g. `njs` or periodic `nginx -s reload`), otherwise API calls will return `401` when the projected token expires.
 - **Concurrency target:** Designed for ~50 concurrent users on 2 low-footprint replicas (`50m` CPU / `64Mi` RAM requests). Avoid adding heavy polling or uncached per-row API calls.
 
 ## Security Rules

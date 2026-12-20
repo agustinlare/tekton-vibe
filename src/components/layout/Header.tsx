@@ -21,7 +21,7 @@ export function Header({ onGoHome }: HeaderProps) {
         </div>
         <div>
           <div className="flex items-center gap-2">
-            <span className="font-bold text-sm tracking-tight text-foreground">tektonVibe</span>
+            <span className="font-bold text-sm tracking-tight text-foreground">tekton-vibe</span>
             <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-muted text-muted-foreground">
               v1
             </span>
