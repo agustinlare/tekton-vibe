@@ -1,0 +1,161 @@
+# Target platform:
+# - auto: detects OpenShift via route.openshift.io/v1 API capability; defaults to Kubernetes otherwise
+# - kubernetes: enforces Kubernetes defaults (applies podSecurityContext UID/GID)
+# - openshift: strips runAsUser/runAsGroup/fsGroup for restricted-v2 SCC compatibility
+platform: auto
+
+replicaCount: 2
+
+image:
+  repository: ghcr.io/agustinlare/tekton-vibe
+  pullPolicy: IfNotPresent
+  # Defaults to Chart.appVersion when empty.
+  tag: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: true
+  annotations: {}
+  name: ""
+
+rbac:
+  create: true
+  # Permission scope:
+  # - cluster: creates ClusterRole + ClusterRoleBinding (PipelineRuns across all namespaces)
+  # - namespace: creates Role + RoleBinding in target namespace(s) and configures runtime config.json
+  scope: cluster
+  # Target namespaces when scope=namespace. Defaults to [Release.Namespace] when empty.
+  namespaces: []
+  # Set to false for strict read-only access (disables Cancel & Rerun actions).
+  allowActions: true
+
+# Optional runtime Git parameter mapping mounted at /usr/share/nginx/html/config/config.json
+config:
+  enabled: true
+  gitParams:
+    sha:
+      - COMMIT_ID
+      - commit_id
+      - revision
+      - git-revision
+      - commit-sha
+      - git-sha
+      - gitrevision
+    message:
+      - commit-message
+      - git-commit-message
+    author:
+      - ACTOR_DISPLAY_NAME
+      - actor_display_name
+      - git-author
+      - author
+      - sender
+    branch:
+      - REVISION
+      - branch
+      - git-branch
+      - git-ref
+    repoUrl:
+      - REPOSITORY_URL
+      - repository_url
+      - repo-url
+      - git-url
+      - gitrepositoryurl
+    repoName:
+      - REPOSITORY_NAME
+      - repository_name
+
+podAnnotations: {}
+podLabels: {}
+
+# On OpenShift (platform=openshift or auto-detected), runAsUser, runAsGroup, and fsGroup
+# are automatically omitted so SCC restricted-v2 assigns an allowed UID/GID range.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+  # Override to a sidecar port name/number (e.g. "proxy") when fronting with oauth2-proxy.
+  targetPort: http
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: tekton-vibe.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: tekton-vibe-tls
+  #    hosts:
+  #      - tekton-vibe.local
+
+openshift:
+  route:
+    # auto: enabled when platform resolves to OpenShift (or route.openshift.io/v1 is available)
+    # true: always render OpenShift Route
+    # false: never render OpenShift Route
+    enabled: auto
+    # Leave empty to let OpenShift router auto-generate the hostname.
+    host: ""
+    path: /
+    wildcardPolicy: None
+    annotations: {}
+    tls:
+      enabled: true
+      termination: edge
+      insecureEdgeTerminationPolicy: Redirect
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+
+livenessProbe:
+  httpGet:
+    path: /
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 2
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /
+    port: http
+  initialDelaySeconds: 2
+  periodSeconds: 5
+  timeoutSeconds: 2
+  failureThreshold: 3
+
+# Optional sidecar containers (e.g. oauth2-proxy or OpenShift oauth-proxy) and supporting volumes.
+extraContainers: []
+extraVolumes: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

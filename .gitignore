@@ -1,0 +1,31 @@
+# Dependencies & build
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Environment & local overrides
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs
+*.log
+npm-debug.log*
+
+# Kubernetes & local manifests (replaced by Helm chart)
+kube/
+*kubeconfig*
+*.kubeconfig
+
+# Helm local artifacts & secrets
+charts/*.tgz
+*.tgz
+values.local.yaml
+secrets.yaml
+secrets.*.yaml
+
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/

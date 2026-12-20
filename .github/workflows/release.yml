@@ -1,0 +1,213 @@
+name: Release & Validate
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CHART_NAME: tekton-vibe
+  CHART_PATH: charts/tekton-vibe
+
+jobs:
+  validate:
+    name: Validate Helm Chart & Dockerfile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint Helm chart (Kubernetes & OpenShift values)
+        run: |
+          set -euo pipefail
+          helm lint "${CHART_PATH}" --strict
+          helm lint "${CHART_PATH}" -f "${CHART_PATH}/values-openshift.yaml" --strict
+
+      - name: Render & verify Helm templates (Kubernetes & OpenShift)
+        run: |
+          set -euo pipefail
+
+          # 1. Kubernetes mode: Ingress rendered, UID/GID preserved, no Route
+          helm template "${CHART_NAME}" "${CHART_PATH}" \
+            --namespace tekton-pipelines \
+            --set platform=kubernetes \
+            --set ingress.enabled=true > /tmp/k8s.yaml
+          grep -q '^kind: Ingress$' /tmp/k8s.yaml
+          grep -q 'runAsUser: 10001' /tmp/k8s.yaml
+          ! grep -q '^kind: Route$' /tmp/k8s.yaml
+
+          # 2. OpenShift explicit values: Route rendered, no hardcoded UID/GID, no Ingress
+          helm template "${CHART_NAME}" "${CHART_PATH}" \
+            --namespace tekton-pipelines \
+            -f "${CHART_PATH}/values-openshift.yaml" > /tmp/ocp-explicit.yaml
+          grep -q '^kind: Route$' /tmp/ocp-explicit.yaml
+          ! grep -q '^kind: Ingress$' /tmp/ocp-explicit.yaml
+          ! grep -Eq '^\s*(runAsUser|runAsGroup|fsGroup):' /tmp/ocp-explicit.yaml
+
+          # 3. OpenShift auto-detection via route.openshift.io/v1 capability
+          helm template "${CHART_NAME}" "${CHART_PATH}" \
+            --namespace tekton-pipelines \
+            --api-versions route.openshift.io/v1 > /tmp/ocp-auto.yaml
+          grep -q '^kind: Route$' /tmp/ocp-auto.yaml
+          ! grep -Eq '^\s*(runAsUser|runAsGroup|fsGroup):' /tmp/ocp-auto.yaml
+
+          # 4. Namespace-scoped RBAC: Role/RoleBinding rendered, no ClusterRole, namespaces injected into config.json
+          helm template "${CHART_NAME}" "${CHART_PATH}" \
+            --namespace ci-team \
+            --set rbac.scope=namespace \
+            --set 'rbac.namespaces={ci-team,staging}' > /tmp/ns-rbac.yaml
+          grep -q '^kind: Role$' /tmp/ns-rbac.yaml
+          grep -q '^kind: RoleBinding$' /tmp/ns-rbac.yaml
+          ! grep -q '^kind: ClusterRole$' /tmp/ns-rbac.yaml
+          grep -q '"namespaces"' /tmp/ns-rbac.yaml
+          grep -q '"staging"' /tmp/ns-rbac.yaml
+
+      - name: Lint Dockerfile with Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+
+      - name: Build Docker image (PR validation)
+        if: github.event_name == 'pull_request'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify Docker build (no push)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  docker-release:
+    name: Build & Push Multi-Arch Image
+    needs: validate
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  helm-release:
+    name: Package Helm Chart & Publish Release
+    needs:
+      - validate
+      - docker-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+
+      - name: Package Helm chart
+        id: package
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          CHART_VERSION="${TAG#v}"
+          REPO_LOWER="${GITHUB_REPOSITORY,,}"
+
+          mkdir -p /tmp/chart-build /tmp/dist
+          cp -R "${CHART_PATH}" "/tmp/chart-build/${CHART_NAME}"
+
+          # Point packaged chart default image.repository to this repo's GHCR path without modifying git working tree.
+          sed -i "s|^  repository: .*|  repository: ghcr.io/${REPO_LOWER}|" \
+            "/tmp/chart-build/${CHART_NAME}/values.yaml"
+
+          helm package "/tmp/chart-build/${CHART_NAME}" \
+            --version "${CHART_VERSION}" \
+            --app-version "${TAG}" \
+            --destination /tmp/dist
+
+          PACKAGE_FILE="/tmp/dist/${CHART_NAME}-${CHART_VERSION}.tgz"
+          (cd /tmp/dist && sha256sum "${CHART_NAME}-${CHART_VERSION}.tgz" > "${CHART_NAME}-${CHART_VERSION}.tgz.sha256")
+
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${CHART_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "package_file=${PACKAGE_FILE}" >> "${GITHUB_OUTPUT}"
+          echo "checksum_file=${PACKAGE_FILE}.sha256" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload chart asset to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.package.outputs.tag }}
+          PACKAGE_FILE: ${{ steps.package.outputs.package_file }}
+          CHECKSUM_FILE: ${{ steps.package.outputs.checksum_file }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${PACKAGE_FILE}" "${CHECKSUM_FILE}" --clobber
+          else
+            gh release create "${TAG}" "${PACKAGE_FILE}" "${CHECKSUM_FILE}" \
+              --title "${TAG}" \
+              --generate-notes
+          fi
+
+      # Optional OCI push: enable by setting repository variable PUBLISH_HELM_OCI=true
+      - name: Push Helm chart to GHCR OCI registry (optional)
+        if: ${{ vars.PUBLISH_HELM_OCI == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_FILE: ${{ steps.package.outputs.package_file }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          helm push "${PACKAGE_FILE}" "oci://ghcr.io/${OWNER_LOWER}/charts"

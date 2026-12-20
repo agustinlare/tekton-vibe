@@ -1,0 +1,88 @@
+# default.conf.template (Solo bloque server; va en /etc/nginx/templates/)
+
+# Upstream hacia kube-apiserver
+upstream kube_apiserver {
+    server kubernetes.default.svc:443;
+    keepalive 64;
+}
+
+server {
+    listen 8080;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Headers de seguridad
+    add_header X-Frame-Options "DENY" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+
+    # Compresión gzip
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_types
+        text/plain
+        text/css
+        text/xml
+        application/json
+        application/javascript
+        image/svg+xml;
+
+    # 1. Endpoints de Logs (Streaming sin buffering)
+    location ~ ^/k8s/api/v1/namespaces/.+/pods/.+/log {
+        rewrite ^/k8s/(.*) /$1 break;
+        proxy_pass https://kube_apiserver;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_ssl_trusted_certificate /var/run/secrets/kubernetes.io/serviceaccount/ca.crt;
+        proxy_ssl_verify on;
+        proxy_ssl_server_name on;
+        proxy_ssl_name kubernetes.default.svc;
+
+        proxy_set_header Authorization "Bearer ${K8S_TOKEN}";
+        proxy_set_header Accept "*/*";
+
+        proxy_buffering off;
+        proxy_read_timeout 600s;
+    }
+
+    # 2. Endpoints K8s REST (Pipelines, TaskRuns, Pods)
+    location /k8s/ {
+        rewrite ^/k8s/(.*) /$1 break;
+        proxy_pass https://kube_apiserver;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_ssl_trusted_certificate /var/run/secrets/kubernetes.io/serviceaccount/ca.crt;
+        proxy_ssl_verify on;
+        proxy_ssl_server_name on;
+        proxy_ssl_name kubernetes.default.svc;
+
+        proxy_set_header Authorization "Bearer ${K8S_TOKEN}";
+        proxy_set_header Accept-Encoding "";
+
+        proxy_buffers 16 32k;
+        proxy_buffer_size 64k;
+        proxy_busy_buffers_size 128k;
+    }
+
+    # 3. Cache inmutable para assets Vite
+    location ~* \.(?:css(\.map)?|js(\.map)?|svg|png|jpg|ico|woff2?)$ {
+        expires 1y;
+        access_log off;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # 4. SPA Fallback
+    location / {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+        try_files $uri $uri/ /index.html;
+    }
+}

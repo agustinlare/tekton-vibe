@@ -1,0 +1,21 @@
+# Example values for OpenShift 4 (OCP4) with restricted-v2 SCC.
+# Usage:
+#   helm upgrade --install tekton-vibe <chart.tgz> -n tekton-pipelines -f values-openshift.yaml
+
+platform: openshift
+
+# Standard Kubernetes Ingress is disabled in favor of OpenShift Route.
+ingress:
+  enabled: false
+
+openshift:
+  route:
+    enabled: true
+    # Leave empty for automatic OCP router hostname or set a custom FQDN:
+    # host: tekton-vibe.apps.cluster.example.com
+    host: ""
+    path: /
+    tls:
+      enabled: true
+      termination: edge
+      insecureEdgeTerminationPolicy: Redirect
